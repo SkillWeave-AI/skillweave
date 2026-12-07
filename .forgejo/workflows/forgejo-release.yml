@@ -629,10 +629,8 @@ jobs:
       # API never gets the chance to invent a tag at the mirror's default-branch
       # HEAD.
       #
-      # The engine wheel is not available until the engine is released (v3.7.0).
-      # The install line below is correct for the released engine; the owner
-      # merges these branches only after that release, so the line cannot be
-      # tested until then.
+      # The engine wheel is pinned by version and content hash below; the same
+      # pinned install the mirror-tag step already used.
       - name: Publish the release via the engine entry point
         env:
           TAG_NAME: "${{ github.event.inputs.tag_name || github.ref_name }}"
