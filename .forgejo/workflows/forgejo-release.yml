@@ -200,7 +200,7 @@ jobs:
       # mirrored, so this needs no credential — the same fetch the version gate
       # in mirror.yml already uses.
       #
-      # Pinned to the v3.7.4 tag, the engine version the release job below
+      # Pinned to the v3.8.1 tag, the engine version the release job below
       # installs, so this repository names one ops-engine version and not two.
       # An earlier revision pinned v3.4.2 with the gate as a standalone file;
       # since OE-007 that is no longer true: the script loads
@@ -215,7 +215,7 @@ jobs:
           set -euo pipefail
           GATE_ROOT="$RUNNER_TEMP/ops-engine-gate"
           mkdir -p "$GATE_ROOT/scripts" "$GATE_ROOT/src/ops_engine/modules"
-          BASE="https://raw.githubusercontent.com/LangeVC/ops-engine/v3.7.4"
+          BASE="https://raw.githubusercontent.com/LangeVC/ops-engine/v3.8.1"
           curl -fsSL "$BASE/scripts/release_notes_audience_gate.py" \
             -o "$GATE_ROOT/scripts/release_notes_audience_gate.py"
           curl -fsSL "$BASE/src/ops_engine/modules/release_gates.py" \
@@ -467,8 +467,16 @@ jobs:
           # in-tree venv would become part of anything this repository packages.
           ENGINE_VENV="$(mktemp -d)/engine-venv"
           python3 -m venv "$ENGINE_VENV"
-          "$ENGINE_VENV/bin/python" -m pip install --quiet \
-            "https://github.com/LangeVC/ops-engine/releases/download/v3.7.4/ops_engine-3.7.4-py3-none-any.whl"
+          # Pinned by version AND content hash: the wheel URL names the version,
+          # the hash is checked on the downloaded file before it is installed, so
+          # a wheel whose bytes changed under a fixed version is refused here
+          # rather than at publication.
+          WHEEL_URL="https://github.com/LangeVC/ops-engine/releases/download/v3.8.1/ops_engine-3.8.1-py3-none-any.whl"
+          WHEEL_SHA256="d7218508317d069c59b26ebf22b0c7442486ad4ee485c8a4e8da4ca6f48121e5"
+          WHEEL="$(mktemp -d)/ops_engine-3.8.1-py3-none-any.whl"
+          curl -fsSL "$WHEEL_URL" -o "$WHEEL"
+          printf '%s  %s\n' "$WHEEL_SHA256" "$WHEEL" | sha256sum -c -
+          "$ENGINE_VENV/bin/python" -m pip install --quiet "$WHEEL"
 
           # Prove what was installed. A silently older engine is the failure
           # mode this whole step exists to remove.
@@ -476,7 +484,7 @@ jobs:
           import importlib.metadata as md
           import sys
 
-          REQUIRED = "3.7.4"
+          REQUIRED = "3.8.1"
           got = md.version("ops-engine")
           if got != REQUIRED:
               sys.stderr.write(
@@ -641,13 +649,18 @@ jobs:
           trap 'rm -f "$NOTES_FILE"' EXIT
           printf '%s\n' "$NOTES" > "$NOTES_FILE"
 
-          # The engine installs from the public wheel. This line is correct for
-          # the released v3.7.0 wheel and cannot be tested until that release
-          # exists.
+          # The engine installs from the public wheel, pinned by version AND
+          # content hash: the hash is checked on the downloaded file before it
+          # is installed, so a wheel whose bytes changed under a fixed version
+          # is refused here rather than at publication.
           ENGINE_VENV="$(mktemp -d)/engine-venv"
           python3 -m venv "$ENGINE_VENV"
-          "$ENGINE_VENV/bin/python" -m pip install --quiet \
-            "https://github.com/LangeVC/ops-engine/releases/download/v3.7.4/ops_engine-3.7.4-py3-none-any.whl"
+          WHEEL_URL="https://github.com/LangeVC/ops-engine/releases/download/v3.8.1/ops_engine-3.8.1-py3-none-any.whl"
+          WHEEL_SHA256="d7218508317d069c59b26ebf22b0c7442486ad4ee485c8a4e8da4ca6f48121e5"
+          WHEEL="$(mktemp -d)/ops_engine-3.8.1-py3-none-any.whl"
+          curl -fsSL "$WHEEL_URL" -o "$WHEEL"
+          printf '%s  %s\n' "$WHEEL_SHA256" "$WHEEL" | sha256sum -c -
+          "$ENGINE_VENV/bin/python" -m pip install --quiet "$WHEEL"
 
           # Prove what was installed. The version is read back from the same
           # interpreter that runs the CLI below, so a wheel that installed but
@@ -656,7 +669,7 @@ jobs:
           import importlib.metadata as md
           import sys
 
-          REQUIRED = "3.7.4"
+          REQUIRED = "3.8.1"
           got = md.version("ops-engine")
           if got != REQUIRED:
               sys.stderr.write(
