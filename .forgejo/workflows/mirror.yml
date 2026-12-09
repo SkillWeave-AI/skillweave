@@ -1,5 +1,5 @@
 # Forgejo (git.langevc.com) is canonical. GitHub (SkillWeave-AI/skillweave) is a
-# read-only mirror. Force-push ONLY the ref that triggered this run (branch or
+# read-only mirror. Push ONLY the ref that triggered this run (branch or
 # tag). No --prune and no 'refs/heads/*' wildcard: the CI checkout only has this
 # one ref locally, so a pruning wildcard push would try to delete every OTHER
 # branch on the mirror -- including GitHub's default branch (which GitHub
@@ -13,7 +13,7 @@
 # under a hard bound for the canonical release to appear (REL-009). That release
 # logic is gone: the build in forgejo-release.yml now publishes its four assets
 # to BOTH forges from its own workspace, so there is nothing to wait for and
-# nothing to re-download here. This file keeps exactly the force-push below,
+# nothing to re-download here. This file keeps exactly the guarded push below,
 # unchanged in intent.
 #
 # ADP-009 -- the repository this workflow pushes to is a destination, so it must
@@ -275,8 +275,71 @@ jobs:
           fetch-depth: 0
       - name: Push to GitHub mirror
         env:
+          MIRROR_BEFORE: ${{ github.event.before }}
           GH_MIRROR_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
         run: |
+          # Overwrite rule: a mirror branch is replaced only if its tip is an
+          # ancestor of the new one, or is the previous source tip (under a lease).
+          # An existing tag is never moved. Everything else is refused and named.
+          mirror_push() { # <git dir> <remote> <previous source tip or ""> <ref>...
+            local dir="$1" remote="$2" before="$3" dest held ref new cur reason refused=0
+            local specs=() lease=()
+            shift 3
+            dest="${remote##*github.com/}"
+            dest="github:${dest%.git}"
+            if ! held="$(git ls-remote "$remote")"; then
+              echo "::error::mirror-refused ref=$* dest=${dest} reason=destination-unreadable nothing-pushed"
+              return 1
+            fi
+            for ref in "$@"; do
+              case "$ref" in
+                refs/heads/*) ;;
+                refs/tags/*)
+                  # checkout stores an annotated tag as a lightweight one: take the source object
+                  if [ "$dir" = . ]; then
+                    git fetch --quiet --no-tags origin "+${ref}:${ref}" || return 1
+                  fi
+                  ;;
+                *)
+                  echo "::error::mirror-refused ref=${ref} dest=${dest} reason=invalid-ref nothing-pushed"
+                  refused=1
+                  continue
+                  ;;
+              esac
+              if ! new="$(git -C "$dir" rev-parse --verify --quiet "$ref" ||
+                git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/${ref#refs/heads/}")"; then
+                echo "::error::mirror-refused ref=${ref} dest=${dest} reason=unknown-source-ref nothing-pushed"
+                refused=1
+                continue
+              fi
+              cur="$(awk -v r="$ref" '$2 == r { print $1 }' <<< "$held")"
+              reason=""
+              if [ -n "$cur" ] && [ "$cur" != "$new" ]; then
+                case "$ref" in
+                  refs/tags/*) reason=tag-exists ;;
+                  *)
+                    if ! git -C "$dir" merge-base --is-ancestor "$cur" "$new" 2>/dev/null; then
+                      if [ "$cur" = "$before" ]; then
+                        lease+=("--force-with-lease=${ref}:${cur}")
+                      else
+                        reason=not-fast-forward
+                      fi
+                    fi
+                    ;;
+                esac
+              fi
+              if [ -n "$reason" ]; then
+                echo "::error::mirror-refused ref=${ref} dest=${dest} sha=${new} mirror=${cur} reason=${reason} nothing-pushed"
+                refused=1
+              else
+                specs+=("${new}:${ref}")
+              fi
+            done
+            if [ "${#specs[@]}" -gt 0 ]; then
+              git -C "$dir" push ${lease[@]+"${lease[@]}"} "$remote" "${specs[@]}" || refused=1
+            fi
+            return "$refused"
+          }
           set -euo pipefail
           mirror_repo="$(
             python3 - <<'PY'
@@ -397,4 +460,4 @@ jobs:
           PY
           )"
           remote="https://x-access-token:${GH_MIRROR_TOKEN}@github.com/${mirror_repo}.git"
-          git push --force "$remote" "+${GITHUB_REF}:${GITHUB_REF}"
+          mirror_push . "$remote" "${MIRROR_BEFORE:-}" "${GITHUB_REF}"
