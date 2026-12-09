@@ -592,8 +592,10 @@ jobs:
               commit = subprocess.check_output(
                   ["git", "rev-parse", "%s^{commit}" % source], text=True
               ).strip()
+              # GITHUB_SHA names the tag commit on a push event only; a dispatch run
+              # carries the head of the dispatched branch.
               expected = os.environ.get("GITHUB_SHA", "")
-              if expected and commit != expected:
+              if os.environ.get("GITHUB_EVENT_NAME") == "push" and expected and commit != expected:
                   refuse("tag-source-moved", commit)
               listed = subprocess.run(
                   ["git", "ls-remote", remote, ref, ref + "^{}"],

@@ -282,7 +282,9 @@ jobs:
           # ancestor of the new one, or is the previous source tip (under a lease). A
           # mirror tag on the same commit is replaced under a lease (an annotated tag
           # replaces its lightweight copy); a tag on another commit is never moved.
-          # Everything else is refused and named.
+          # Everything else is refused and named. A tag push also checks that the tag
+          # still resolves to the commit that triggered the run; GITHUB_SHA names that
+          # commit on a push event only (a dispatch run carries the branch head).
           mirror_push() { # <git dir> <remote> <previous source tip or ""> <expected tag commit or ""> <ref>...
             local dir="$1" remote="$2" before="$3" expect="$4" dest held ref new newc cur curc reason refused=0
             local specs=() lease=()
@@ -321,7 +323,7 @@ jobs:
               case "$ref" in
                 refs/tags/*)
                   newc="$(git -C "$dir" rev-parse --verify --quiet "${ref}^{commit}" || true)"
-                  if [ -n "$expect" ] && [ "$newc" != "$expect" ]; then
+                  if [ -n "$expect" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "$newc" != "$expect" ]; then
                     reason=tag-source-moved
                   elif [ -n "$cur" ] && [ "$cur" != "$new" ]; then
                     curc="$(awk -v r="${ref}^{}" '$2 == r { print $1 }' <<< "$held")"
