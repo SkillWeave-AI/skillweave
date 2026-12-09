@@ -567,41 +567,56 @@ jobs:
               ).strip()
 
           def _push_mirror_tag(remote: str) -> None:
-              # No --force: an existing tag on the mirror is never moved.
+              # An existing mirror tag on the same commit is replaced under a lease; a tag
+              # on another commit is never moved.
               ref = "refs/tags/%s" % tag_name
-              # checkout stores an annotated tag as a lightweight one: take the
-              # source object before pushing it.
-              subprocess.run(
-                  ["git", "fetch", "--quiet", "--no-tags", "origin",
-                   "+%s:%s" % (ref, ref)],
-                  check=True,
-              )
-              source = subprocess.check_output(
-                  ["git", "rev-parse", ref], text=True
-              ).strip()
-              pushed = subprocess.run(
-                  ["git", "push", remote, "%s:%s" % (source, ref)]
-              )
-              if pushed.returncode == 0:
-                  return
-              listed = subprocess.run(
-                  ["git", "ls-remote", remote, ref],
-                  capture_output=True, text=True,
-              )
-              held = listed.stdout.split("\t")[0].strip()
-              if held == source:
-                  return  # created concurrently with the same object
               dest = remote.split("github.com/")[-1]
               if dest.endswith(".git"):
                   dest = dest[:-4]
-              print(
-                  "::error::mirror-refused ref=%s dest=github:%s sha=%s "
-                  "mirror=%s reason=%s nothing-pushed"
-                  % (ref, dest, source, held or "-",
-                     "tag-exists" if held else "push-failed"),
-                  file=sys.stderr,
+
+              def refuse(reason, sha="-", mirror="-"):
+                  print(
+                      "::error::mirror-refused ref=%s dest=github:%s sha=%s "
+                      "mirror=%s reason=%s nothing-pushed" % (ref, dest, sha, mirror, reason),
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+              # checkout stores an annotated tag as a lightweight one: take the source object
+              fetched = subprocess.run(
+                  ["git", "fetch", "--quiet", "--no-tags", "origin", "+%s:%s" % (ref, ref)]
               )
-              sys.exit(1)
+              if fetched.returncode != 0:
+                  refuse("tag-fetch-failed")
+              source = subprocess.check_output(["git", "rev-parse", ref], text=True).strip()
+              commit = subprocess.check_output(
+                  ["git", "rev-parse", "%s^{commit}" % source], text=True
+              ).strip()
+              expected = os.environ.get("GITHUB_SHA", "")
+              if expected and commit != expected:
+                  refuse("tag-source-moved", commit)
+              listed = subprocess.run(
+                  ["git", "ls-remote", remote, ref, ref + "^{}"],
+                  capture_output=True, text=True,
+              )
+              if listed.returncode != 0:
+                  refuse("destination-unreadable", source)
+              held = {}
+              for row in listed.stdout.splitlines():
+                  sha, _, name = row.partition("\t")
+                  held[name] = sha.strip()
+              held_obj = held.get(ref, "")
+              held_commit = held.get(ref + "^{}") or held_obj
+              if held_obj and held_commit != commit:
+                  refuse("tag-exists", source, held_obj)
+              if held_obj == source:
+                  return
+              pushed = subprocess.run(
+                  ["git", "push", "--force-with-lease=%s:%s" % (ref, held_obj), remote,
+                   "%s:%s" % (source, ref)],
+              )
+              if pushed.returncode != 0:
+                  refuse("push-failed", source, held_obj or "-")
 
           def _verify_mirror_tag(canonical: str, remote: str) -> None:
               """Peel the tag on both forges and refuse by name when they differ. For an

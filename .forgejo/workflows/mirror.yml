@@ -13,7 +13,7 @@
 # under a hard bound for the canonical release to appear (REL-009). That release
 # logic is gone: the build in forgejo-release.yml now publishes its four assets
 # to BOTH forges from its own workspace, so there is nothing to wait for and
-# nothing to re-download here. This file keeps exactly the guarded push below,
+# nothing to re-download here. This file keeps exactly the push below,
 # unchanged in intent.
 #
 # ADP-009 -- the repository this workflow pushes to is a destination, so it must
@@ -279,12 +279,14 @@ jobs:
           GH_MIRROR_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
         run: |
           # Overwrite rule: a mirror branch is replaced only if its tip is an
-          # ancestor of the new one, or is the previous source tip (under a lease).
-          # An existing tag is never moved. Everything else is refused and named.
-          mirror_push() { # <git dir> <remote> <previous source tip or ""> <ref>...
-            local dir="$1" remote="$2" before="$3" dest held ref new cur reason refused=0
+          # ancestor of the new one, or is the previous source tip (under a lease). A
+          # mirror tag on the same commit is replaced under a lease (an annotated tag
+          # replaces its lightweight copy); a tag on another commit is never moved.
+          # Everything else is refused and named.
+          mirror_push() { # <git dir> <remote> <previous source tip or ""> <expected tag commit or ""> <ref>...
+            local dir="$1" remote="$2" before="$3" expect="$4" dest held ref new newc cur curc reason refused=0
             local specs=() lease=()
-            shift 3
+            shift 4
             dest="${remote##*github.com/}"
             dest="github:${dest%.git}"
             if ! held="$(git ls-remote "$remote")"; then
@@ -296,8 +298,10 @@ jobs:
                 refs/heads/*) ;;
                 refs/tags/*)
                   # checkout stores an annotated tag as a lightweight one: take the source object
-                  if [ "$dir" = . ]; then
-                    git fetch --quiet --no-tags origin "+${ref}:${ref}" || return 1
+                  if [ "$dir" = . ] && ! git fetch --quiet --no-tags origin "+${ref}:${ref}"; then
+                    echo "::error::mirror-refused ref=${ref} dest=${dest} reason=tag-fetch-failed nothing-pushed"
+                    refused=1
+                    continue
                   fi
                   ;;
                 *)
@@ -314,22 +318,33 @@ jobs:
               fi
               cur="$(awk -v r="$ref" '$2 == r { print $1 }' <<< "$held")"
               reason=""
-              if [ -n "$cur" ] && [ "$cur" != "$new" ]; then
-                case "$ref" in
-                  refs/tags/*) reason=tag-exists ;;
-                  *)
-                    if ! git -C "$dir" merge-base --is-ancestor "$cur" "$new" 2>/dev/null; then
-                      if [ "$cur" = "$before" ]; then
-                        lease+=("--force-with-lease=${ref}:${cur}")
-                      else
-                        reason=not-fast-forward
-                      fi
+              case "$ref" in
+                refs/tags/*)
+                  newc="$(git -C "$dir" rev-parse --verify --quiet "${ref}^{commit}" || true)"
+                  if [ -n "$expect" ] && [ "$newc" != "$expect" ]; then
+                    reason=tag-source-moved
+                  elif [ -n "$cur" ] && [ "$cur" != "$new" ]; then
+                    curc="$(awk -v r="${ref}^{}" '$2 == r { print $1 }' <<< "$held")"
+                    if [ "${curc:-$cur}" = "$newc" ]; then
+                      lease+=("--force-with-lease=${ref}:${cur}")
+                    else
+                      reason=tag-exists
                     fi
-                    ;;
-                esac
-              fi
+                  fi
+                  ;;
+                *)
+                  if [ -n "$cur" ] && [ "$cur" != "$new" ] &&
+                    ! git -C "$dir" merge-base --is-ancestor "$cur" "$new" 2>/dev/null; then
+                    if [ "$cur" = "$before" ]; then
+                      lease+=("--force-with-lease=${ref}:${cur}")
+                    else
+                      reason=not-fast-forward
+                    fi
+                  fi
+                  ;;
+              esac
               if [ -n "$reason" ]; then
-                echo "::error::mirror-refused ref=${ref} dest=${dest} sha=${new} mirror=${cur} reason=${reason} nothing-pushed"
+                echo "::error::mirror-refused ref=${ref} dest=${dest} sha=${new} mirror=${cur:--} reason=${reason} nothing-pushed"
                 refused=1
               else
                 specs+=("${new}:${ref}")
@@ -372,7 +387,7 @@ jobs:
 
           # Strict, refusal-first scan of `.ops.yaml` for the github destination.
           #
-          # This workflow is install-free (REL-010 keeps the mirror a bare force-push,
+          # This workflow is install-free (REL-010 keeps the mirror a bare push,
           # and REL-006 keeps the bare runner free of yaml/pydantic), so it cannot call
           # config_loader.load_ops_yaml here. It reads ONLY the rigid `destinations`
           # list that the committed `.ops.yaml` declares, and REFUSES (never guesses)
@@ -460,4 +475,4 @@ jobs:
           PY
           )"
           remote="https://x-access-token:${GH_MIRROR_TOKEN}@github.com/${mirror_repo}.git"
-          mirror_push . "$remote" "${MIRROR_BEFORE:-}" "${GITHUB_REF}"
+          mirror_push . "$remote" "${MIRROR_BEFORE:-}" "${GITHUB_SHA}" "${GITHUB_REF}"
