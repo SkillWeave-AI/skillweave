@@ -234,7 +234,7 @@ jobs:
           # two. version-sync.py is byte-identical across v3.7.4 and v3.8.1, so
           # the gate decides exactly what it decided before.
           curl -fsSL \
-            "https://raw.githubusercontent.com/LangeVC/ops-engine/v3.8.1/scripts/version-sync.py" \
+            "https://raw.githubusercontent.com/LangeVC/ops-engine/v3.8.4/scripts/version-sync.py" \
             -o "$RUNNER_TEMP/version-sync.py"
 
           # Prove what arrived. Without this the step reports success even
